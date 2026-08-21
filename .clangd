@@ -1,0 +1,5 @@
+# clangd configuration (editor diagnostics only - ignored by MSVC/gcc).
+# Points the analyzer at the Win32 API stub so nosleep.c can be linted on
+# non-Windows machines. On Windows the stub passes through to the real SDK.
+CompileFlags:
+  Add: [-I.verify]
