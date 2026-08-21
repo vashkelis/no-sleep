@@ -1,7 +1,9 @@
 # NoSleep
 
 A tiny Windows utility that keeps your laptop awake — no screen saver, no
-display power-off, no sleep, no hibernate — for as long as it runs.
+display power-off, no sleep, no hibernate — for as long as it runs. It can
+also jiggle the mouse by an invisible pixel to keep input-based "presence"
+(such as chat apps) looking active.
 
 It is a single C file with **zero dependencies**, builds with the free
 Microsoft or MinGW compilers in seconds, and needs **no administrator
@@ -20,9 +22,10 @@ privileges** to build or run.
 4. [How to run](#how-to-run)
 5. [Command-line reference](#command-line-reference)
 6. [How it works](#how-it-works)
-7. [Tips](#tips)
-8. [Troubleshooting](#troubleshooting)
-9. [Uninstalling](#uninstalling)
+7. [Mouse jiggle mode (`-m`)](#mouse-jiggle-mode--m)
+8. [Tips](#tips)
+9. [Troubleshooting](#troubleshooting)
+10. [Uninstalling](#uninstalling)
 
 ---
 
@@ -169,12 +172,16 @@ stays awake until you close it. You can minimize it to the taskbar.
 ## Command-line reference
 
 ```
-Usage: nosleep [minutes] [-d | -s]
+Usage: nosleep [minutes] [-d | -s] [-m] [--mouse-interval secs]
 
-  minutes   stop automatically after this many minutes
-  -d        block only the screen saver / display power-off,
-            allow the system to sleep
-  -s        block only system sleep, allow the screen saver
+  minutes               stop automatically after this many minutes
+  -d, --display-only    block only the screen saver / display power-off,
+                        allow the system to sleep
+  -s, --system-only     block only system sleep, allow the screen saver
+  -m, --mouse           also move the mouse one pixel at intervals
+                        (real input - keeps chat apps "available")
+  --mouse-interval secs seconds between mouse moves (default 30)
+  -h, --help            show this help
 ```
 
 | Example | Effect |
@@ -183,6 +190,8 @@ Usage: nosleep [minutes] [-d | -s]
 | `nosleep 90` | Awake for 90 minutes, then stops by itself |
 | `nosleep -d` | Screen saver/display-off blocked; system may sleep |
 | `nosleep -s` | Sleep blocked; screen saver may still run |
+| `nosleep -m` | Awake + mouse jiggle every 30 s while you are idle |
+| `nosleep -m --mouse-interval 10` | Mouse jiggle every 10 s |
 | `nosleep -h` | Built-in help |
 
 Exit codes: `0` success, `1` bad arguments, `2` Windows API failure.
@@ -202,6 +211,35 @@ mechanism video players and presentation software use:
 Because the request is owned by the process, Windows automatically revokes
 it when the process terminates — even after a crash or `taskkill` — so it
 can never leave your machine stuck awake.
+
+## Mouse jiggle mode (`-m`)
+
+For most purposes the execution-state method above is all you need. Some
+software, however, only reacts to *real input* rather than system power
+state. With `-m`, NoSleep additionally moves your mouse **one pixel right
+and immediately back** (net movement: zero) via the Win32 `SendInput` API,
+at an interval you choose (`--mouse-interval`, default 30 seconds).
+
+Typical reasons to use it:
+
+- **Chat/meeting presence** — Microsoft Teams, Slack and similar apps mark
+  you "away" based on input idle time; execution state does not change that.
+- **Policy-enforced screen savers** — corporate screen savers usually only
+  reset on genuine input, which a jiggle provides.
+
+Two safety behaviors are built in:
+
+- **It only fires while you are idle.** NoSleep checks how long it has been
+  since your last real input and skips the jiggle whenever you are actively
+  typing or moving the mouse, so it never interferes with your work.
+- **It fails softly.** If input injection is blocked, you get one warning
+  and the rest of the keep-awake functionality continues unchanged.
+
+Caveats: injected input is indistinguishable from real input in Windows'
+input logs (it can show up in monitoring tools), and it cannot reach
+windows running elevated as administrator while NoSleep itself runs
+unelevated. If your employer monitors or prohibits such tools, respect
+that.
 
 ## Tips
 
@@ -233,10 +271,11 @@ warnings. Since you built it yourself from the single readable source file
 `nosleep.c`, you can review everything it does and whitelist it in your AV.
 
 **Screen saver still starts**
-NoSleep blocks the standard Windows screen saver and power-off timers. If
-your organization enforces a screen saver through policy in a way that
-ignores execution state (rare, locked-down environments), no user-space
-tool can override that — you'd need your IT department.
+NoSleep blocks the standard Windows screen saver and power-off timers.
+Policy-enforced screen savers usually only reset on *real input*, so try
+`nosleep -m` (see [Mouse jiggle mode](#mouse-jiggle-mode--m)). If even
+that is ignored by your organization's lockdown tooling, you would need
+your IT department.
 
 **Double-click closes instantly**
 This happens only if arguments are invalid — read the flash message, or

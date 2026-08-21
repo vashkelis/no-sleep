@@ -6,6 +6,10 @@
  * This blocks the screen saver, display power-off and system sleep without
  * changing any of the user's power settings.
  *
+ * Optionally (-m) the mouse is also moved by one invisible pixel at
+ * intervals, which counts as real user input and satisfies apps that only
+ * react to input (e.g. chat presence, policy-enforced screen savers).
+ *
  * Press Ctrl+C to quit; normal power behavior is restored on exit (and is
  * also released automatically by Windows if the process is killed).
  *
@@ -36,6 +40,7 @@
 #define MAX_MINUTES 100000L
 
 static HANDLE g_stop_event = NULL;
+static BOOL g_mouse_warned = FALSE;   /* report injection failure once */
 
 /*
  * Called by Windows on Ctrl+C, Ctrl+Break, console close, logoff, etc.
@@ -52,25 +57,73 @@ static BOOL WINAPI console_ctrl_handler(DWORD ctrl_type)
     return TRUE;
 }
 
+/*
+ * Milliseconds since the last user input (keyboard or mouse, system-wide).
+ * Injected input counts too, which is what lets the jiggle below reset it.
+ */
+static DWORD get_idle_ms(void)
+{
+    LASTINPUTINFO lii;
+
+    lii.cbSize = sizeof(lii);
+    lii.dwTime = 0;
+    if (!GetLastInputInfo(&lii)) {
+        return 0;                        /* assume "just now" on failure */
+    }
+    return GetTickCount() - lii.dwTime;  /* wrap-safe unsigned math */
+}
+
+/*
+ * Move the mouse one pixel right and immediately back. Net movement is
+ * zero, but it counts as real input and resets every idle timer that
+ * watches for user activity (screen savers, chat presence, etc.).
+ */
+static void jiggle_mouse(void)
+{
+    INPUT move[2];
+
+    memset(move, 0, sizeof(move));
+    move[0].type = INPUT_MOUSE;
+    move[0].mi.dx = 1;
+    move[0].mi.dwFlags = MOUSEEVENTF_MOVE;
+    move[1].type = INPUT_MOUSE;
+    move[1].mi.dx = -1;
+    move[1].mi.dwFlags = MOUSEEVENTF_MOVE;
+
+    if (SendInput(2, move, (int)sizeof(move[0])) != 2 && !g_mouse_warned) {
+        g_mouse_warned = TRUE;
+        fprintf(stderr,
+                "warning: mouse movement could not be injected (error %lu)\n",
+                (unsigned long)GetLastError());
+    }
+}
+
 static void print_usage(FILE *out)
 {
     fprintf(out,
         APP_NAME " " APP_VERSION " - keep your laptop awake\n"
         "\n"
-        "Usage: nosleep [minutes] [-d | -s]\n"
+        "Usage: nosleep [minutes] [-d | -s] [-m] [--mouse-interval secs]\n"
         "\n"
-        "  minutes   stop automatically after this many minutes\n"
-        "  -d        block only the screen saver / display power-off,\n"
-        "            allow the system to sleep\n"
-        "  -s        block only system sleep, allow the screen saver\n"
+        "  minutes               stop automatically after this many minutes\n"
+        "  -d, --display-only    block only the screen saver / display\n"
+        "                        power-off, allow the system to sleep\n"
+        "  -s, --system-only     block only system sleep, allow the screen\n"
+        "                        saver\n"
+        "  -m, --mouse           also move the mouse one pixel at intervals\n"
+        "                        (real input - keeps chat apps \"available\")\n"
+        "  --mouse-interval secs seconds between mouse moves (default 30)\n"
+        "  -h, --help            show this help\n"
         "\n"
         "With no options, both the display and the system are kept awake\n"
         "until Ctrl+C is pressed.\n"
         "\n"
         "Examples:\n"
-        "  nosleep        awake until Ctrl+C\n"
-        "  nosleep 90     awake for 90 minutes\n"
-        "  nosleep -d     screen saver blocked, sleep allowed\n");
+        "  nosleep               awake until Ctrl+C\n"
+        "  nosleep 90            awake for 90 minutes\n"
+        "  nosleep -d            screen saver blocked, sleep allowed\n"
+        "  nosleep -m            also jiggle the mouse every 30 s\n"
+        "  nosleep -m --mouse-interval 10   jiggle every 10 s\n");
 }
 
 /* Format seconds as HH:MM:SS. */
@@ -87,6 +140,8 @@ int main(int argc, char *argv[])
     BOOL block_display = TRUE;   /* screen saver + display power-off */
     BOOL block_system = TRUE;    /* sleep + hibernate                */
     long minutes = 0;            /* 0 = until stopped                */
+    BOOL move_mouse = FALSE;     /* inject periodic mouse input      */
+    long mouse_interval_s = 30;  /* seconds between jiggles          */
     long seconds_left;
     BOOL stopped = FALSE;
     ULONGLONG start_ms;
@@ -110,6 +165,33 @@ int main(int argc, char *argv[])
         if (strcmp(arg, "-s") == 0 || strcmp(arg, "--system-only") == 0) {
             block_display = FALSE;
             block_system = TRUE;
+            continue;
+        }
+
+        if (strcmp(arg, "-m") == 0 || strcmp(arg, "--mouse") == 0) {
+            move_mouse = TRUE;
+            continue;
+        }
+        if (strcmp(arg, "--mouse-interval") == 0) {
+            char *end = NULL;
+            long value;
+
+            if (i + 1 >= argc) {
+                fprintf(stderr, "error: --mouse-interval needs a value\n\n");
+                print_usage(stderr);
+                return EXIT_USAGE;
+            }
+            value = strtol(argv[++i], &end, 10);
+            if (end == argv[i] || *end != '\0' ||
+                value < 1 || value > 3600) {
+                fprintf(stderr,
+                        "error: bad --mouse-interval value '%s'\n\n",
+                        argv[i]);
+                print_usage(stderr);
+                return EXIT_USAGE;
+            }
+            mouse_interval_s = value;
+            move_mouse = TRUE;           /* implies -m */
             continue;
         }
 
@@ -179,6 +261,10 @@ int main(int argc, char *argv[])
     } else {
         printf("  duration                  : until stopped\n");
     }
+    if (move_mouse) {
+        printf("  mouse jiggle               : every %ld s while idle\n",
+               mouse_interval_s);
+    }
     printf("\n  press Ctrl+C to stop.\n\n");
 
     /* ---------------- main loop ---------------- */
@@ -205,6 +291,11 @@ int main(int argc, char *argv[])
         }
         printf("\r  awake - %-40s", status);
         fflush(stdout);
+
+        if (move_mouse &&
+            get_idle_ms() >= (DWORD)mouse_interval_s * 1000UL) {
+            jiggle_mouse();               /* resets all idle timers */
+        }
 
         wait = WaitForSingleObject(g_stop_event, 1000);
         if (wait == WAIT_OBJECT_0) {

@@ -12,7 +12,9 @@
 #define WIN32_STUB_H
 
 typedef unsigned long DWORD;
+typedef unsigned int UINT;
 typedef int BOOL;
+typedef long LONG;
 typedef unsigned long long ULONGLONG;
 typedef DWORD EXECUTION_STATE;
 typedef void *HANDLE;
@@ -45,6 +47,36 @@ ULONGLONG WINAPI GetTickCount64(void);
 BOOL   WINAPI SetConsoleCtrlHandler(PHANDLER_ROUTINE HandlerRoutine,
                                     BOOL Add);
 void   WINAPI Sleep(DWORD dwMilliseconds);
+
+/* --- input injection (mouse jiggle) --- */
+
+typedef struct tagMOUSEINPUT {
+    LONG dx;
+    LONG dy;
+    DWORD mouseData;
+    DWORD dwFlags;
+    DWORD time;
+    void *dwExtraInfo;
+} MOUSEINPUT;
+
+typedef struct tagINPUT {
+    union {
+        MOUSEINPUT mi;
+    };
+    DWORD type;
+} INPUT, *LPINPUT;
+
+typedef struct tagLASTINPUTINFO {
+    UINT cbSize;
+    DWORD dwTime;
+} LASTINPUTINFO;
+
+#define INPUT_MOUSE      0
+#define MOUSEEVENTF_MOVE 0x0001
+
+UINT  WINAPI SendInput(UINT cInputs, LPINPUT pInputs, int cbSize);
+BOOL  WINAPI GetLastInputInfo(LASTINPUTINFO *plii);
+DWORD WINAPI GetTickCount(void);
 
 #endif /* WIN32_STUB_H */
 #endif
